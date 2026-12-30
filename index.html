@@ -2029,6 +2029,12 @@
             }
         }
 
+        // 복호화된 Gemini API 키 형식 검증 (보안 PIN 변경 등으로 인한 XOR 깨짐/제어문자 혼입 즉시 감지)
+        function isValidGeminiApiKeyFormat(key) {
+            if (!key || typeof key !== 'string') return false;
+            return /^[A-Za-z0-9_-]{20,100}$/.test(key);
+        }
+
         // 기본 구글 앱스 스크립트(GAS) Webhook URL (stock-signal, asset-signal과 동일한 표준 내장)
         const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycby8RFA7VPYW2K3GMt76VYfQ89KEunBgyB3xMRNL2cx39YeP4RJzJFoC1E6O0DcEdbZLkA/exec";
 
@@ -2310,8 +2316,11 @@
         function loadSettings() {
             const rawStoredKey = localStorage.getItem('mc_apiKey') || '';
             const decryptedKey = decryptApiKeyWithPin(rawStoredKey, _runtimePin);
+            const hasKeyForValidation = Boolean(rawStoredKey && (!rawStoredKey.startsWith('enc1:') || _runtimePin));
+            const apiKeyCorrupted = Boolean(hasKeyForValidation && !isValidGeminiApiKeyFormat(decryptedKey));
             return {
-                apiKey: decryptedKey,
+                apiKey: apiKeyCorrupted ? '' : decryptedKey,
+                apiKeyCorrupted,
                 groqKey: state.groqKey || '',
                 sheetUrl: state.sheetUrl || '',
                 webhookUrl: GAS_WEBAPP_URL,
@@ -2434,6 +2443,15 @@
                             }
                         }
                         initSettingsUI();
+
+                        // 보안 PIN 변경 등으로 저장된 Gemini API 키 복호화가 깨졌는지 즉시 감지
+                        const checkedSettings = loadSettings();
+                        if (checkedSettings.apiKeyCorrupted) {
+                            setTimeout(() => {
+                                showToast('⚠️ 보안 PIN 변경으로 저장된 Gemini API 키를 다시 입력해 주세요.');
+                                $('settingsModal').classList.add('show');
+                            }, 600);
+                        }
 
                         if (data.groqApiKey) {
                             state.groqKey = data.groqApiKey.trim();
@@ -3639,7 +3657,13 @@
         async function analyzeContext(manualQuery = null) {
             const settings = loadSettings();
             if (!settings.apiKey) {
-                showToast('⚠️ 설정에서 Gemini API 키를 입력하세요');
+                if (settings.apiKeyCorrupted) {
+                    showToast('⚠️ 보안 PIN 변경으로 Gemini API 키가 깨졌습니다. 설정에서 다시 입력해 주세요.');
+                    initSettingsUI();
+                    $('settingsModal').classList.add('show');
+                } else {
+                    showToast('⚠️ 설정에서 Gemini API 키를 입력하세요');
+                }
                 return;
             }
 
@@ -5687,7 +5711,11 @@ ${recentText}
                     return;
                 }
                 if (!settings.apiKey) {
-                    showToast('⚠️ Gemini API 키가 필요합니다. 설정에서 먼저 입력해 주세요.');
+                    if (settings.apiKeyCorrupted) {
+                        showToast('⚠️ 보안 PIN 변경으로 Gemini API 키가 깨졌습니다. 설정에서 API 키를 다시 입력해 주세요.');
+                    } else {
+                        showToast('⚠️ Gemini API 키가 필요합니다. 설정에서 먼저 입력해 주세요.');
+                    }
                     $('btnSettings').click();
                     return;
                 }
@@ -5814,6 +5842,7 @@ ${categoryGuide}
                             }
                         } catch (fetchErr) {
                             lastErrMsg = fetchErr.message;
+                            console.warn(`[Gemini AI Direct PDF Network Error] Attempt ${attempt + 1}: ${lastErrMsg}`, fetchErr);
                             if (attempt >= retryDelays.length) throw fetchErr;
                         }
                     }
@@ -5887,7 +5916,11 @@ ${categoryGuide}
                     return;
                 }
                 if (!settings.apiKey) {
-                    showToast('⚠️ Gemini API 키가 필요합니다. 설정에서 먼저 입력해 주세요.');
+                    if (settings.apiKeyCorrupted) {
+                        showToast('⚠️ 보안 PIN 변경으로 Gemini API 키가 깨졌습니다. 설정에서 API 키를 다시 입력해 주세요.');
+                    } else {
+                        showToast('⚠️ Gemini API 키가 필요합니다. 설정에서 먼저 입력해 주세요.');
+                    }
                     $('btnSettings').click();
                     return;
                 }
@@ -5981,6 +6014,7 @@ ${text.slice(0, 30000)}`;
                             }
                         } catch (fetchErr) {
                             lastErrMsg = fetchErr.message;
+                            console.warn(`[Gemini AI Upload Network Error] Attempt ${attempt + 1}: ${lastErrMsg}`, fetchErr);
                             if (attempt >= retryDelays.length) throw fetchErr;
                         }
                     }
@@ -6151,10 +6185,15 @@ ${text.slice(0, 30000)}`;
 
             $('btnSettingsSave').addEventListener('click', () => {
                 const currentSettings = loadSettings();
+                const inputKeyVal = $('inputApiKey').value.trim();
+                if (inputKeyVal && !isValidGeminiApiKeyFormat(inputKeyVal)) {
+                    showToast('⚠️ 올바른 Gemini API 키 형식이 아닙니다. 공백이나 깨진 문자가 없는지 확인해 주세요.');
+                    return;
+                }
                 const parsedSens = Math.min(5, Math.max(1, parseInt($('inputSensitivity').value, 10) || 1));
                 $('inputSensitivity').value = parsedSens;
                 saveSettings({
-                    apiKey: $('inputApiKey').value.trim(),
+                    apiKey: inputKeyVal,
                     groqKey: currentSettings.groqKey,
                     sheetUrl: currentSettings.sheetUrl,
                     webhookUrl: currentSettings.webhookUrl,
